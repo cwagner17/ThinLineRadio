@@ -2953,6 +2953,7 @@ export class RdioScannerAdminService implements OnDestroy {
                     longToneMinDuration: this.ngFormBuilder.control(toneSet.longTone?.minDuration || null),
                     longToneMaxDuration: this.ngFormBuilder.control(toneSet.longTone?.maxDuration || null),
                     tolerance: this.ngFormBuilder.control(toneSet.tolerance || 10),
+                    transcribeVoice: this.ngFormBuilder.control(!toneSet.disableTranscription),
                     // ThinLine 911 downstream forwarding (per tone set)
                     downstreamEnabled: this.ngFormBuilder.control(toneSet.downstreamEnabled || false),
                     keywordsText: this.ngFormBuilder.control(Array.isArray((toneSet as any).keywords) ? (toneSet as any).keywords.join(', ') : ''),

@@ -678,6 +678,10 @@ export class RdioScannerAdminConfigComponent implements OnDestroy, OnInit {
                             }
                         }
 
+                        if (toneSet.transcribeVoice === false) {
+                            converted.disableTranscription = true;
+                        }
+
                         // Preserve ThinLine 911 downstream fields
                         converted.downstreamEnabled = toneSet.downstreamEnabled || false;
                         if (toneSet.keywordsText && String(toneSet.keywordsText).trim()) {

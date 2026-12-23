@@ -275,6 +275,7 @@ export class RdioScannerAdminTalkgroupComponent implements OnInit, OnDestroy {
             longToneMinDuration: [toneSet?.longTone?.minDuration ?? null],
             longToneMaxDuration: [toneSet?.longTone?.maxDuration ?? null],
             tolerance: [toneSet?.tolerance ?? 10],
+            transcribeVoice: [!(toneSet as any)?.disableTranscription],
             // ThinLine 911 downstream forwarding (per tone set)
             downstreamEnabled: [(toneSet as any)?.downstreamEnabled ?? false],
             keywordsText: [Array.isArray((toneSet as any)?.keywords) ? (toneSet as any).keywords.join(', ') : ''],

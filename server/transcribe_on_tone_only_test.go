@@ -48,3 +48,29 @@ func TestAwaitingVoiceForTones(t *testing.T) {
 		t.Fatal("expired pending tones should not wait")
 	}
 }
+
+func TestToneSetsSkipTranscription(t *testing.T) {
+	off := &ToneSet{DisableTranscription: true}
+	on := &ToneSet{}
+	keyword := &ToneSet{DisableTranscription: true, Keywords: []string{"fire"}}
+
+	for name, tc := range map[string]struct {
+		sets []*ToneSet
+		want bool
+	}{
+		"none":    {nil, false},
+		"default": {[]*ToneSet{on}, false},
+		"off":     {[]*ToneSet{off, off}, true},
+		"mixed":   {[]*ToneSet{off, on}, false},
+		"keyword": {[]*ToneSet{keyword}, false},
+	} {
+		if got := toneSetsSkipTranscription(tc.sets); got != tc.want {
+			t.Errorf("%s: got %v, want %v", name, got, tc.want)
+		}
+	}
+
+	sets, err := ParseToneSets(`[{"id":"a","disableTranscription":true},{"id":"b"}]`)
+	if err != nil || !sets[0].DisableTranscription || sets[1].DisableTranscription {
+		t.Fatalf("parse: %v %+v", err, sets)
+	}
+}

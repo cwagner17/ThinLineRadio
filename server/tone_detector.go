@@ -56,6 +56,9 @@ type ToneSet struct {
 	LongTone    *ToneSpec `json:"longTone"`    // Long tone specification (optional)
 	Tolerance   float64   `json:"tolerance"`   // Frequency tolerance in Hz (default: ±10Hz)
 	MinDuration float64   `json:"minDuration"` // Minimum duration in seconds to be considered valid
+	// DisableTranscription keeps this tone set's dispatch audio away from
+	// speech-to-text. False (the default) transcribes as usual.
+	DisableTranscription bool `json:"disableTranscription,omitempty"`
 	// ThinLine 911 downstream forwarding (per tone set)
 	DownstreamEnabled bool   `json:"downstreamEnabled"` // Forward alerts for this tone set to an external endpoint
 	DownstreamURL     string `json:"downstreamURL"`     // Destination URL (ThinLine 911 server)

@@ -2101,7 +2101,7 @@ func (controller *Controller) clearPendingToneStack(key string, pending *Pending
 	}
 	controller.pendingTonesMutex.Unlock()
 
-	controller.Logs.LogEvent(LogLevelInfo, fmt.Sprintf("cleared pending tones for %s after orphan alert", key))
+	controller.Logs.LogEvent(LogLevelInfo, fmt.Sprintf("cleared pending tones for %s", key))
 }
 
 // checkAndAttachPendingTones checks if there are pending tones for this call's talkgroup and attaches them if this is a voice call
@@ -2198,6 +2198,11 @@ func (controller *Controller) checkAndAttachPendingTones(call *Call) bool {
 
 	// Check if this call has voice (transcript exists or will exist)
 	hasVoice := controller.callHasVoice(call)
+	if toneSetsSkipTranscription(matchedToneSetsOf(pending.ToneSequence)) {
+		// There will be no transcript to judge, so go by length alone.
+		duration, err := controller.getCallDuration(call)
+		hasVoice = err == nil && duration >= minUntranscribedVoiceSeconds
+	}
 
 	if !hasVoice {
 		return false
@@ -2887,6 +2892,9 @@ func (controller *Controller) queueTranscriptionIfNeeded(call *Call, toneDone <-
 		minDuration := controller.Options.TranscriptionConfig.MinCallDuration
 		go func() {
 			controller.waitForToneDetectionBeforeTranscription(call, toneDone)
+			if controller.handleWithoutTranscription(call) {
+				return
+			}
 			if skipToneOnlyTranscription(call) && !controller.awaitingVoiceForTones(call) {
 				controller.Logs.LogEvent(LogLevelInfo, fmt.Sprintf("skipping Hydra transcription for call %d: no_tone_match (transcribeOnToneOnly)", call.Id))
 				controller.markTranscriptionSkipped(call.Id, "no_tone_match")
@@ -2961,6 +2969,9 @@ func (controller *Controller) queueTranscriptionIfNeeded(call *Call, toneDone <-
 	// ToneDetectionEnabled bypass MinCallDuration; plain talkgroups honor it.
 	go func() {
 		controller.waitForToneDetectionBeforeTranscription(call, toneDone)
+		if controller.handleWithoutTranscription(call) {
+			return
+		}
 		if skipToneOnlyTranscription(call) && !controller.awaitingVoiceForTones(call) {
 			controller.Logs.LogEvent(LogLevelInfo, fmt.Sprintf("skipping transcription for call %d: no_tone_match (transcribeOnToneOnly)", call.Id))
 			controller.markTranscriptionSkipped(call.Id, "no_tone_match")
@@ -3055,21 +3066,121 @@ func (controller *Controller) awaitingVoiceForTones(call *Call) bool {
 	if call == nil || call.System == nil || call.Talkgroup == nil {
 		return false
 	}
-	key := fmt.Sprintf("%d:%d", call.System.Id, call.Talkgroup.Id)
-
 	controller.pendingTonesMutex.Lock()
 	defer controller.pendingTonesMutex.Unlock()
+	return controller.pendingTonesForLocked(call) != nil
+}
 
+// pendingTonesForLocked returns the unexpired tone page that this call could be
+// the voice (or a later page) for. The caller holds pendingTonesMutex.
+func (controller *Controller) pendingTonesForLocked(call *Call) *PendingToneSequence {
+	key := fmt.Sprintf("%d:%d", call.System.Id, call.Talkgroup.Id)
 	pending := controller.pendingTones[key]
 	if pending == nil || call.Timestamp.UnixMilli() < pending.Timestamp {
-		return false
+		return nil
 	}
 	// Same expiry rules as checkAndAttachPendingTones.
 	maxAge := time.Duration(pendingToneTimeoutMinutes) * time.Minute
 	if pending.WindowSeconds > 0 {
 		maxAge = time.Duration(pending.WindowSeconds) * time.Second
 	}
-	return time.Since(time.UnixMilli(pending.Timestamp)) <= maxAge
+	if time.Since(time.UnixMilli(pending.Timestamp)) > maxAge {
+		return nil
+	}
+	return pending
+}
+
+// minUntranscribedVoiceSeconds is the audio a call following a page needs to
+// count as its dispatch when there is no transcript to judge it by.
+const minUntranscribedVoiceSeconds = 2.0
+
+func matchedToneSetsOf(sequence *ToneSequence) []*ToneSet {
+	if sequence == nil {
+		return nil
+	}
+	if len(sequence.MatchedToneSets) > 0 {
+		return sequence.MatchedToneSets
+	}
+	if sequence.MatchedToneSet != nil {
+		return []*ToneSet{sequence.MatchedToneSet}
+	}
+	return nil
+}
+
+// toneSetsSkipTranscription is true only when every matched tone set has
+// transcription turned off. Keyword tone sets need a transcript to match.
+func toneSetsSkipTranscription(toneSets []*ToneSet) bool {
+	if len(toneSets) == 0 {
+		return false
+	}
+	for _, ts := range toneSets {
+		if ts == nil || !ts.DisableTranscription || len(ts.Keywords) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// handleWithoutTranscription deals with a page, or the voice following it, whose
+// tone sets all have transcription turned off. It reports whether it did, in
+// which case the call must not be sent to speech-to-text.
+func (controller *Controller) handleWithoutTranscription(call *Call) bool {
+	if call == nil || call.System == nil || call.Talkgroup == nil || call.Talkgroup.AlertsOnEveryCall() {
+		return false
+	}
+
+	own := matchedToneSetsOf(call.ToneSequence)
+
+	controller.pendingTonesMutex.Lock()
+	pending := controller.pendingTonesForLocked(call)
+	var stacked *ToneSequence
+	if pending != nil {
+		stacked = pending.ToneSequence
+	}
+	waiting := matchedToneSetsOf(stacked)
+	skip := false
+	if len(own) > 0 {
+		// Stacked pages: one tone set wanting a transcript is enough.
+		skip = toneSetsSkipTranscription(own) && (len(waiting) == 0 || toneSetsSkipTranscription(waiting))
+	} else {
+		skip = toneSetsSkipTranscription(waiting)
+	}
+	controller.pendingTonesMutex.Unlock()
+
+	if !skip {
+		return false
+	}
+
+	controller.Logs.LogEvent(LogLevelInfo, fmt.Sprintf("skipping transcription for call %d: transcription is off for the matched tone set(s)", call.Id))
+	controller.markTranscriptionSkipped(call.Id, "tone_set_transcription_off")
+
+	stored, err := controller.Calls.GetCall(call.Id)
+	if err != nil || stored == nil {
+		controller.Logs.LogEvent(LogLevelWarn, fmt.Sprintf("failed to reload untranscribed call %d: %v", call.Id, err))
+		return true
+	}
+
+	alert := false
+	if len(own) == 0 {
+		alert = controller.checkAndAttachPendingTones(stored)
+	} else {
+		duration, err := controller.getCallDuration(call)
+		if err == nil && effectiveTranscriptionAudioSeconds(duration, call) >= minVoiceDurationSeconds {
+			// Page and voice in one recording: nothing further to wait for.
+			stored.ToneSequence = call.ToneSequence
+			if stacked != nil {
+				stored.ToneSequence = stacked
+				controller.clearPendingToneStack(fmt.Sprintf("%d:%d", call.System.Id, call.Talkgroup.Id), pending)
+			}
+			stored.HasTones = true
+			alert = true
+		}
+	}
+
+	if alert && controller.AlertEngine != nil && call.System.AlertsEnabled && call.Talkgroup.AlertsEnabled {
+		go controller.AlertEngine.TriggerToneAlerts(stored)
+	}
+	return true
 }
 
 func (controller *Controller) transcriptionReasonsForCall(call *Call) []string {
