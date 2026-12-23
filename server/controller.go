@@ -2887,7 +2887,7 @@ func (controller *Controller) queueTranscriptionIfNeeded(call *Call, toneDone <-
 		minDuration := controller.Options.TranscriptionConfig.MinCallDuration
 		go func() {
 			controller.waitForToneDetectionBeforeTranscription(call, toneDone)
-			if skipToneOnlyTranscription(call) {
+			if skipToneOnlyTranscription(call) && !controller.awaitingVoiceForTones(call) {
 				controller.Logs.LogEvent(LogLevelInfo, fmt.Sprintf("skipping Hydra transcription for call %d: no_tone_match (transcribeOnToneOnly)", call.Id))
 				controller.markTranscriptionSkipped(call.Id, "no_tone_match")
 				return
@@ -2961,7 +2961,7 @@ func (controller *Controller) queueTranscriptionIfNeeded(call *Call, toneDone <-
 	// ToneDetectionEnabled bypass MinCallDuration; plain talkgroups honor it.
 	go func() {
 		controller.waitForToneDetectionBeforeTranscription(call, toneDone)
-		if skipToneOnlyTranscription(call) {
+		if skipToneOnlyTranscription(call) && !controller.awaitingVoiceForTones(call) {
 			controller.Logs.LogEvent(LogLevelInfo, fmt.Sprintf("skipping transcription for call %d: no_tone_match (transcribeOnToneOnly)", call.Id))
 			controller.markTranscriptionSkipped(call.Id, "no_tone_match")
 			return
@@ -3045,6 +3045,31 @@ func skipToneOnlyTranscription(call *Call) bool {
 		return false
 	}
 	return true
+}
+
+// awaitingVoiceForTones is true when an earlier tone page on this talkgroup is
+// still waiting for its voice call. Recorders often send the page and the voice
+// as separate calls, so the voice call must be transcribed even though it has no
+// tones of its own, otherwise the pending tones can never attach to it.
+func (controller *Controller) awaitingVoiceForTones(call *Call) bool {
+	if call == nil || call.System == nil || call.Talkgroup == nil {
+		return false
+	}
+	key := fmt.Sprintf("%d:%d", call.System.Id, call.Talkgroup.Id)
+
+	controller.pendingTonesMutex.Lock()
+	defer controller.pendingTonesMutex.Unlock()
+
+	pending := controller.pendingTones[key]
+	if pending == nil || call.Timestamp.UnixMilli() < pending.Timestamp {
+		return false
+	}
+	// Same expiry rules as checkAndAttachPendingTones.
+	maxAge := time.Duration(pendingToneTimeoutMinutes) * time.Minute
+	if pending.WindowSeconds > 0 {
+		maxAge = time.Duration(pending.WindowSeconds) * time.Second
+	}
+	return time.Since(time.UnixMilli(pending.Timestamp)) <= maxAge
 }
 
 func (controller *Controller) transcriptionReasonsForCall(call *Call) []string {
